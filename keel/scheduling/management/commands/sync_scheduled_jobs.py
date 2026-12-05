@@ -15,11 +15,38 @@ Orphans are flagged in the report and on the dashboard but not deleted —
 admins decide whether to clean them up. (A removed cron is rarely
 intentional; better to surface it than silently lose history.)
 """
+import importlib
+import logging
+
+from django.core.management import get_commands
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from keel.scheduling.models import ScheduledJob
 from keel.scheduling.registry import job_registry
+
+
+logger = logging.getLogger(__name__)
+
+
+def import_all_command_modules():
+    """Import every installed management command module.
+
+    ``@scheduled_job`` registers at import time, and Django only imports
+    a command module when that command runs. Without this, the registry
+    is empty at sync time unless a product pre-imports its commands in
+    ``AppConfig.ready()`` — only Helm and Lookout did, so every other
+    product synced zero jobs, wrote no CommandRun rows, and showed an
+    empty /scheduling/ page.
+    """
+    for name, app in get_commands().items():
+        app_name = app if isinstance(app, str) else type(app).__module__.rsplit('.management', 1)[0]
+        if app_name.startswith('django.'):
+            continue
+        try:
+            importlib.import_module(f'{app_name}.management.commands.{name}')
+        except Exception:
+            logger.warning('sync_scheduled_jobs: could not import command %s.%s', app_name, name, exc_info=True)
 
 
 class Command(BaseCommand):
@@ -33,6 +60,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **opts):
         dry = opts['dry_run']
+        import_all_command_modules()
         specs = job_registry.all()
         existing = {j.slug: j for j in ScheduledJob.objects.all()}
 

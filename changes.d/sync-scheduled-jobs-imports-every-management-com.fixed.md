@@ -1,0 +1,1 @@
+- **`sync_scheduled_jobs` imports every management command module** before reading the registry, so `@scheduled_job` declarations are discovered without an `AppConfig.ready()` pre-import. Only Helm and Lookout pre-imported; every other product synced zero jobs, wrote no `CommandRun` rows and showed an empty `/scheduling/`.

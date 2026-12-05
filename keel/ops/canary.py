@@ -126,6 +126,34 @@ def _check_audit_constraint_present():
         return None
 
 
+def _runs_at_least_daily(cron_expression):
+    """True when a 5-field cron expression fires at least once a day.
+
+    Day-of-month, month and day-of-week must all be ``*``. Anything we
+    cannot parse counts as not-daily, so it never trips the canary.
+    """
+    parts = (cron_expression or '').split()
+    return len(parts) == 5 and parts[2] == parts[3] == parts[4] == '*'
+
+
+def _expected_daily_jobs(last_24h):
+    """Count enabled, at-least-daily ScheduledJob rows older than 24h.
+
+    Returns None when it cannot be measured (app not installed, table
+    missing), which disables the flag that depends on it. ``enabled`` is
+    the admin's "I expect this to run" switch; the 24h age gate stops a
+    freshly declared job from tripping the canary before its first run.
+    """
+    try:
+        ScheduledJob = apps.get_model('keel_scheduling', 'ScheduledJob')
+        rows = ScheduledJob.objects.filter(
+            enabled=True, declared_at__lt=last_24h,
+        ).values_list('cron_expression', flat=True)
+        return sum(1 for expr in rows if _runs_at_least_daily(expr))
+    except Exception:
+        return None
+
+
 def build_canary_payload(extras_callable=None):
     """Build the canary metrics payload.
 
@@ -177,6 +205,8 @@ def build_canary_payload(extras_callable=None):
     )
     payload['scheduled_runs_24h'] = scheduled_runs_24h
     payload['scheduled_failures_24h'] = scheduled_failures_24h
+    scheduled_jobs_expected = _expected_daily_jobs(last_24h)
+    payload['scheduled_jobs_expected_daily'] = scheduled_jobs_expected
 
     if extras_callable:
         try:
@@ -203,6 +233,16 @@ def build_canary_payload(extras_callable=None):
             scheduled_failures_24h is not None
             and scheduled_failures_24h > 0
         ),
+        # Jobs that should have run did not. Unlike cron_silent_24h (which
+        # is also true for a service that simply has no cron), this only
+        # trips when this service has an enabled, at-least-daily job that
+        # has been declared for more than 24h — i.e. the scheduler itself
+        # is down (expired token, disabled workflow, broken ssh).
+        'cron_expected_but_silent': (
+            scheduled_runs_24h is not None
+            and scheduled_runs_24h == 0
+            and bool(scheduled_jobs_expected)
+        ),
         'notifications_failing': (
             notifications_failed_24h is not None
             and notifications_failed_24h > 0
@@ -223,8 +263,12 @@ def build_canary_payload(extras_callable=None):
     # they no longer flip `healthy` and trip every canary on a low-traffic app.
     # A genuinely broken audit pipeline is still caught by audit_constraint_missing
     # (structural) plus the endpoint up/200/JSON checks in the canary workflow.
+    # A dead scheduler is caught by cron_expected_but_silent: the suite's cron
+    # was down from 2026-10-21 to 2026-12-05 (expired Railway token) while every
+    # canary reported healthy, because cron_silent_24h alone is advisory.
     CRITICAL_FLAGS = (
         'cron_failures_24h',
+        'cron_expected_but_silent',
         'notifications_failing',
         'audit_constraint_missing',
     )
@@ -236,6 +280,7 @@ FLAG_LABELS = {
     'audit_silent_24h': 'Audit silent (24h)',
     'cron_silent_24h': 'Cron silent (24h)',
     'cron_failures_24h': 'Cron failures (24h)',
+    'cron_expected_but_silent': 'Scheduled jobs not running',
     'notifications_failing': 'Notifications failing',
     'audit_constraint_missing': 'Audit constraint missing',
 }
