@@ -5,6 +5,15 @@ as fragments under `changes.d/`; `scripts/release.py cut` collates them into a
 new section here and bumps + tags the version. See `changes.d/README.md` and the
 "Keel releases" section in `CLAUDE.md`.
 
+## 0.58.2 — 2026-12-05
+
+**Canary catches a dead scheduler, job sync discovers every scheduled job, and Keel's own site sends a CSP.**
+
+### Fixed
+- **Canary now catches a dead scheduler.** New critical flag `cron_expected_but_silent` flips `healthy` to false when a service has an enabled, at-least-daily `ScheduledJob` (declared more than 24h ago) and no `CommandRun` in 24h. `cron_silent_24h` stays advisory. The suite's cron was down 2026-10-21 → 2026-12-05 (expired Railway token) with every canary green.
+- **Keel's own site sends a Content-Security-Policy.** `keel_site` never set `KEEL_CSP_POLICY`, so the IdP login and admin console were the only pages in the suite without one.
+- **`sync_scheduled_jobs` imports every management command module** before reading the registry, so `@scheduled_job` declarations are discovered without an `AppConfig.ready()` pre-import. Only Helm and Lookout pre-imported; every other product synced zero jobs, wrote no `CommandRun` rows and showed an empty `/scheduling/`.
+
 ## 0.58.1 — 2026-09-19
 
 **Shared calendar components in docklabs-v2.css.**
