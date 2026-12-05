@@ -575,6 +575,7 @@ Suite-wide JSON metrics endpoint + flag chip partial for detecting silent regres
    - `audit_silent_24h` — no rows in `settings.KEEL_AUDIT_LOG_MODEL` in 24h.
    - `cron_silent_24h` — no `keel_scheduling.CommandRun` rows in 24h.
    - `cron_failures_24h` — at least one `CommandRun(status='error')` in 24h.
+   - `cron_expected_but_silent` — no `CommandRun` in 24h **and** this service has an enabled, at-least-daily `ScheduledJob` declared more than 24h ago. Critical (flips `healthy`), unlike `cron_silent_24h`, which is advisory because a service with no cron is merely quiet. Added after the suite's cron sat dead 2026-10-21 → 2026-12-05 behind an expired Railway token with every canary green. Mark a job `enabled=False` in `/scheduling/` to exempt it.
    - `notifications_failing` — at least one `KEEL_NOTIFICATION_LOG_MODEL` row with `success=False` in 24h.
    - `audit_constraint_missing` — the AuditLog `user_id` column is nullable again (the Approach D schema guarantee is gone).
    **Only `cron_failures_24h`, `notifications_failing` and `audit_constraint_missing` gate `healthy`.** The two silence flags are advisory: an idle or pre-beta deployment with no traffic and no cron legitimately writes nothing in 24h, and they used to trip every canary on a quiet app. They still render as chips.

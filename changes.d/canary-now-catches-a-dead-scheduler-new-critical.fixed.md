@@ -1,0 +1,1 @@
+- **Canary now catches a dead scheduler.** New critical flag `cron_expected_but_silent` flips `healthy` to false when a service has an enabled, at-least-daily `ScheduledJob` (declared more than 24h ago) and no `CommandRun` in 24h. `cron_silent_24h` stays advisory. The suite's cron was down 2026-10-21 → 2026-12-05 (expired Railway token) with every canary green.

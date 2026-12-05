@@ -348,6 +348,21 @@ DEMO_ROLES = (
 )
 KEEL_AUDIT_LOG_MODEL = 'keel_accounts.AuditLog'
 
+# Content-Security-Policy for Keel's own pages (the IdP login, admin
+# console, /audit/). Same policy shape as every product; Keel was the one
+# service in the suite sending no CSP at all. 'unsafe-inline' stays while
+# templates migrate to nonces (see keel.security.middleware).
+KEEL_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'nonce-{nonce}' 'unsafe-inline' https://cdn.jsdelivr.net; "
+    "style-src 'self' 'nonce-{nonce}' 'unsafe-inline' https://cdn.jsdelivr.net https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
+    "img-src 'self' data: https:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'"
+)
+
 # This service IS the IdP. Set on Keel only — products leave it unset
 # (or False). ``keel.core.utils.is_keel_idp()`` reads this to gate
 # identity-edit surfaces (username/email/password/avatar) so they only

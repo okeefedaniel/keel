@@ -1,0 +1,1 @@
+- **Keel's own site sends a Content-Security-Policy.** `keel_site` never set `KEEL_CSP_POLICY`, so the IdP login and admin console were the only pages in the suite without one.
