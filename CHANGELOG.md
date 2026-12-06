@@ -5,6 +5,13 @@ as fragments under `changes.d/`; `scripts/release.py cut` collates them into a
 new section here and bumps + tags the version. See `changes.d/README.md` and the
 "Keel releases" section in `CLAUDE.md`.
 
+## 0.58.3 — 2026-12-06
+
+**Library-shipped scheduled jobs are only expected on deployments where they have work to do.**
+
+### Fixed
+- **Library-shipped scheduled jobs are only expected where they have work to do.** `@scheduled_job` takes an `expected_when` predicate; `sync_scheduled_jobs` skips a job whose predicate is false and removes its stale row when it has no run history. `keel-reconcile-org-product-access` is now expected only on Keel, and `keel-mentions-retry-failed-deliveries` only where Beacon is configured. v0.58.2 synced both onto every product, which would have tripped `cron_expected_but_silent` on Admiralty, Manifest and Purser.
+
 ## 0.58.2 — 2026-12-05
 
 **Canary catches a dead scheduler, job sync discovers every scheduled job, and Keel's own site sends a CSP.**
