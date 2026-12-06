@@ -61,8 +61,29 @@ class Command(BaseCommand):
     def handle(self, *args, **opts):
         dry = opts['dry_run']
         import_all_command_modules()
-        specs = job_registry.all()
+        all_specs = job_registry.all()
+        # A spec with ``expected_when`` returning False has nothing to do
+        # on this deployment: don't list it, don't expect it to run.
+        specs = [s for s in all_specs if s.is_expected_here()]
+        not_expected = [s for s in all_specs if not s.is_expected_here()]
         existing = {j.slug: j for j in ScheduledJob.objects.all()}
+
+        # Stale rows for not-expected jobs (synced before the predicate
+        # existed, or before a peer was unconfigured). Remove them unless
+        # they carry run history — CommandRun cascades, and a job that
+        # has actually run here is worth a human look.
+        removed = []
+        kept_with_history = []
+        for spec in not_expected:
+            row = existing.get(spec.slug)
+            if row is None:
+                continue
+            if row.runs.exists():
+                kept_with_history.append(spec.slug)
+            else:
+                if not dry:
+                    row.delete()
+                removed.append(spec.slug)
 
         created = []
         updated = []
@@ -100,7 +121,7 @@ class Command(BaseCommand):
                 unchanged.append(spec.slug)
 
         # Orphaned: in DB but no longer declared.
-        declared_slugs = {s.slug for s in specs}
+        declared_slugs = {s.slug for s in all_specs}
         orphaned = [slug for slug in existing if slug not in declared_slugs]
 
         # Report.
@@ -120,6 +141,17 @@ class Command(BaseCommand):
             self.stdout.write(
                 f'Unchanged: {len(unchanged)} job(s) already in sync.'
             )
+        if removed:
+            self.stdout.write(self.style.WARNING(
+                f'Removed {len(removed)} job(s) not expected on this deployment:'
+            ))
+            for slug in removed:
+                self.stdout.write(f'  - {slug}')
+        if kept_with_history:
+            self.stdout.write(self.style.WARNING(
+                f'Not expected here but kept (has run history): '
+                f'{", ".join(kept_with_history)}'
+            ))
         if orphaned:
             self.stdout.write(self.style.ERROR(
                 f'Orphaned (in DB but no longer declared): {len(orphaned)}'

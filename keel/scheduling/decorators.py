@@ -33,7 +33,7 @@ attribute).
 """
 import functools
 import traceback
-from typing import Optional
+from typing import Callable, Optional
 
 from django.utils import timezone
 
@@ -116,6 +116,7 @@ def scheduled_job(
     description: str = '',
     timeout_minutes: Optional[int] = None,
     emits: Optional[str] = None,
+    expected_when: Optional[Callable[[], bool]] = None,
 ):
     """Decorator factory. Returns the actual decorator that wraps a
     ``BaseCommand`` subclass.
@@ -123,6 +124,14 @@ def scheduled_job(
     ``command`` defaults to the slug's last segment for display purposes —
     e.g., slug='helm-notify-due-tasks' → command='notify-due-tasks'. If
     your management command name differs from the slug, pass it explicitly.
+
+    ``expected_when``: optional zero-argument predicate, evaluated at sync
+    time, saying whether this job is expected on the current deployment.
+    Use it for library-shipped jobs that are importable everywhere but
+    only meaningful on some services. When it returns False,
+    ``sync_scheduled_jobs`` does not create a ``ScheduledJob`` row (and
+    removes a stale one with no run history), so ``/scheduling/`` and
+    the canary's ``cron_expected_but_silent`` flag ignore the job there.
 
     ``emits``: declarative system-event emission (Approach D, keel ≥ 0.47.0).
     When set to a verb string (e.g. ``'grants_gov.polled'``), the decorator
@@ -184,6 +193,7 @@ def scheduled_job(
             notes=notes,
             description=description,
             timeout_minutes=timeout_minutes,
+            expected_when=expected_when,
         ))
 
         # Add metadata to the class for introspection.
