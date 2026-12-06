@@ -14,7 +14,7 @@ Why a Python registry alongside the DB:
   cleaned up.
 """
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 
 @dataclass(frozen=True)
@@ -34,6 +34,25 @@ class ScheduledJobSpec:
     notes: str = ''              # Default notes; admin can override per-row
     description: str = ''        # Longer description
     timeout_minutes: Optional[int] = None  # Display only — alerts after this
+    # Optional predicate: is this job expected to run on THIS deployment?
+    # None means always. See ``is_expected_here``.
+    expected_when: Optional[Callable[[], bool]] = None
+
+    def is_expected_here(self) -> bool:
+        """False when the job has nothing to do on this deployment.
+
+        Library-shipped jobs are importable everywhere their app is
+        installed, but only meaningful on some services (the org-access
+        reconcile only on Keel; mention retries only where Beacon is
+        configured). A predicate that raises counts as expected, so a
+        broken check surfaces the job rather than hiding it.
+        """
+        if self.expected_when is None:
+            return True
+        try:
+            return bool(self.expected_when())
+        except Exception:
+            return True
 
 
 _registry: dict[str, ScheduledJobSpec] = {}

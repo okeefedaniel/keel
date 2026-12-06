@@ -16,11 +16,21 @@ from keel.accounts.services import reconcile_all_users
 from keel.scheduling import scheduled_job
 
 
+
+def _runs_on_keel():
+    """Organizations and subscriptions are managed in Keel, so the sweep
+    is only expected there. Products still ship the command (it lives in
+    ``keel.accounts``) but nothing schedules it on them."""
+    from keel.core.utils import get_product_code
+    return get_product_code() == 'keel'
+
+
 @scheduled_job(
     slug='keel-reconcile-org-product-access',
     name='Keel — Daily ProductAccess vs Subscription reconcile',
     cron='0 4 * * *',
     owner='keel',
+    expected_when=_runs_on_keel,
     notes=(
         'Sweeps every non-superuser KeelUser, deactivating ProductAccess '
         'rows whose product is not in the user\'s organization\'s active '

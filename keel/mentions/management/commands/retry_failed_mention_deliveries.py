@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
     cron='0 3 * * *',  # display only; consumer's GH Actions sets actual cadence
     owner='keel',
     emits='keel_mentions.failed_deliveries_retried',
+    # Nothing to retry where Beacon isn't configured: failed deliveries can
+    # only come from a Beacon POST, and standalone products never make one.
+    expected_when=is_available,
     notes=(
         'Replays MentionDelivery rows with peer_status=failed against Beacon. '
         'Idempotent on (contact_slug, source_url). Owned by keel; harbor (and '

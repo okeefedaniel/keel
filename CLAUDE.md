@@ -536,6 +536,8 @@ Suite-wide registry + run log + admin dashboard for scheduled management command
 
 3. **Dashboard** at `/scheduling/` — staff-only single page listing every job in this service with: name, owner product, cron expression, last run, status, recent-24-runs sparkline, success rate, admin-editable `enabled` flag + `notes` field. Per-job page at `/scheduling/<slug>/` shows the last 100 runs.
 
+**Library-shipped jobs use `expected_when`.** A job declared inside keel is importable on every product that installs its app, but usually has work on only some of them. Pass `expected_when=<zero-arg predicate>` to `@scheduled_job`; when it returns False, `sync_scheduled_jobs` creates no row (and removes a stale one with no run history), so `/scheduling/` and the canary's `cron_expected_but_silent` flag ignore the job on that service. `keel-reconcile-org-product-access` is expected only on Keel; `keel-mentions-retry-failed-deliveries` only where Beacon is configured (`keel.mentions.beacon.is_available`). Product-owned jobs don't need it. A predicate that raises counts as expected.
+
 **Sync command:** Run `python manage.py sync_scheduled_jobs` on every deploy (idempotent) so the DB stays in step with the in-code registry. Admin-edited fields (`enabled`, `notes`) are preserved across syncs. Orphaned rows (in DB but no longer declared) are flagged on the dashboard but NOT deleted automatically — admins decide whether to clean up.
 
 **Per-service scope:** Each Railway service has its own DB and its own `/scheduling/` showing only that service's jobs. There is no cross-service aggregation in v1; a future Helm "fleet scheduling" view could pull each product's jobs via its helm-feed.
