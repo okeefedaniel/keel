@@ -29,7 +29,7 @@ These principles ensure consistency across the DockLabs suite (Admiralty, Beacon
 2. **Gate UI, not just wire calls.** Cross-product action controls (e.g., "Add to Beacon" buttons, fleet switcher entries, Helm feed cards) must be HIDDEN when the peer isn't configured. Don't render a button that silently no-ops or 404s. Use an `is_available()` helper per integration.
 3. **Fleet switcher is dynamic.** `KEEL_FLEET_PRODUCTS` is the full list, but the template filters it to "only products this customer has deployed" based on env-var presence. A Harbor-only customer sees no fleet switcher (or just Harbor).
 4. **Standalone auth fallback.** Every product must support local auth + direct Microsoft SSO when `KEEL_OIDC_CLIENT_ID` is unset. `AutoOIDCLoginMiddleware` only intercepts when OIDC is configured. Login templates show the right buttons based on what's available.
-5. **Standalone database.** No cross-product foreign keys. All cross-product references are string slugs + URLs (see "Cross-Product Linkage" below). A product deployed alone has no cross-product rows.
+5. **Standalone database.** No cross-product foreign keys. All cross-product references are string slugs + URLs (see "Cross-Product Linkage" below). A product deployed alone has no cross-product rows. This rule is about coupling *between products*, not about how many customers one product's database holds: a product database is shared by many tenants by default and dedicated to one on request (see "Tenancy" below). The tenant key on a product's own rows is a local foreign key inside that product's database, so it does not break this rule.
 6. **Suite-mode features are additive.** FOIA export to Admiralty, Helm feed publishing, Yeoman-to-Beacon contact creation, etc. all enrich the experience when peers exist but cause zero degradation when they don't.
 7. **Shared CSS/design system ships with every product.** The `keel` pip package carries shared CSS, fonts, and components. Every product consuming keel gets the full design system, whether it's deployed alone or with 8 peers. No customer is stuck on a stripped-down visual.
 8. **Demo mode works for any subset.** `DEMO_MODE=true` must seed the product's own demo data without requiring peer products. `seed_keel_users` reads from the local `PRODUCT_ROLES` entry for that product only.
@@ -43,6 +43,52 @@ Before any feature ships that adds cross-product integration, verify:
 - [ ] `DEMO_MODE=true` seeds work without peer products
 
 **Why:** Selling DockLabs to agencies means different customers need different subsets. A CT-only agency buys Harbor + Admiralty. A larger customer takes the full suite. A pilot might start with just Beacon. Architectural decisions that assume "all 9 are always deployed" break the sales motion and force redeployment churn every time a customer adds a product. Standalone-ness is a product requirement, not an engineering nicety.
+
+**How this relates to tenancy.** Deployment Flexibility answers "which products does a deployment contain?". Tenancy (next section) answers "which customers does a deployment contain?". They are independent axes: any subset of products can be deployed for a shared pool of customers or for one customer alone.
+
+## Tenancy — shared by default, dedicated on request
+
+**Core principle:** The tenant — the customer organization, `keel_accounts.Organization` — is the ONLY isolation boundary in the suite. Every customer-owned row belongs to exactly one tenant, and no request, job, feed, export, cache entry, file path or AI prompt may carry one tenant's data to another. Customers share a deployment by default. A customer that requires it gets a dedicated deployment. **Both run the identical release**: same repository, same commit, same keel tag, same code paths. A dedicated deployment is a shared pool that happens to hold one tenant.
+
+> **Status — read this before relying on the section.** This is the standard for all new work as of 2026-12-21. **It is not yet implemented.** As of keel v0.58.3 no product table carries a tenant key, no product reads the user's organization, nothing is enforced by the database, and Keel's own administrative and aggregation surfaces are not yet scoped by organization. Every production database today holds one customer, and that is the only reason data is separate. **Do not put a second customer into an existing database, and do not describe the suite to anyone as multi-tenant or tenant-isolated, until the product in question has passed the gates below.** Architecture, per-product gaps and the phased plan live in [`docs/TENANCY.md`](docs/TENANCY.md). Each item below is tagged **[standard]** (binding on new code now) or **[planned]** (the mechanism does not exist yet; build toward it, do not assume it).
+
+### What this means in practice
+
+1. **One tenant concept, suite-wide. [standard]** The tenant is `keel_accounts.Organization`. Do not introduce another model called "tenant", "customer", "account" or "workspace" in any product. Divisions *inside* a tenant — an `Agency`, Beacon's agency/quasi zones, per-record collaborators — are visibility rules applied after tenant isolation, never instead of it. Beacon's existing `core.Tenant` predates this rule and models a party within one customer; do not extend it.
+2. **Every model declares what it is. [standard for new models; system check planned]** A model is exactly one of:
+   - **tenant-owned** — the default. Carries a required `tenant` foreign key to `Organization`.
+   - **reference** — public or vendor data every tenant may read and none may write (federal opportunities, bills, NAICS codes).
+   - **platform** — operational tables with no customer content (job runs, sessions, migrations).
+   - **identity** — users, organizations, product access.
+
+   If you cannot say which one a new model is, it is tenant-owned.
+3. **Nothing customer-owned is global. [standard]** No global tag lists, company lists, groups, settings rows or branding rows. Uniqueness on a tenant-owned model is always per tenant: `UniqueConstraint(fields=['tenant', 'slug'])`, never `unique=True` on a customer-supplied or customer-visible value. Singletons (`pk=1`) become one row per tenant. Human-readable sequence numbers (request numbers, award numbers) are unique per tenant.
+4. **Scoping is automatic and fails closed. [planned — `keel.tenancy`]** Tenant-owned models will inherit a keel base class whose default manager filters by the current tenant and raises when there is none. Until it ships, new code that reads tenant-owned data filters by the user's organization explicitly. A query that returns "everything" when the tenant is unknown is a bug, including for staff users with no organization or agency set.
+5. **The database is the backstop. [planned]** PostgreSQL row-level security on every tenant-owned table, keyed on a per-request connection setting, forced for the table owner, with the application connecting as a role that cannot bypass it. Application-level scoping alone is not sufficient: raw SQL (`keel.search`), Django admin, management commands and background threads do not pass through a view's `get_queryset`.
+6. **The tenant is resolved once per request, from a trusted source. [planned]** For a signed-in user it is the organization in the token Keel signs. For pages with no signed-in user it is the hostname or a tenant slug in the URL. For tokens, webhooks and inbound mail it is derived from the record the token names. Never from a request parameter the caller controls on its own, and never "the first active agency". If two sources disagree, refuse the request.
+7. **`system_admin` is an administrator of one tenant. [standard for new code; existing bypasses to be narrowed]** The role-hierarchy rule under Authentication & Identity ("only `system_admin` bypasses per-record ACL") means *within the user's tenant*. Only a Django superuser may act across tenants, by explicitly choosing a tenant to act as, and each such switch is written to the audit log.
+8. **Work that runs without a user names its tenant. [standard]** Scheduled commands, background threads, signal handlers and data migrations either run for one named tenant or loop over tenants one at a time. A command that computes, emails or exports across all tenants in one pass is a cross-tenant leak waiting for the second customer.
+9. **Every egress surface is in scope. [standard]** HTML views, DRF `/api/v1/`, helm-feed, helm-inbox, audit-feed, activity-feed, search and typeahead, FOIA export, comms threads, notifications (including role-based recipient fan-out), calendar and iCal, Django admin, file and media URLs, cache keys, and AI prompts and their cached output. A change that adds or alters any of these must say how it is tenant-scoped.
+10. **Service-to-service calls carry the tenant. [planned]** Helm, Keel's aggregators and cross-product intake will present a token that names the tenant, and the receiving product will scope to it. Until then, aggregate feeds are per-deployment, which is correct only while a deployment holds one tenant. Do not add new suite-wide shared secrets; prefer per-product keys (`HELM_FEED_API_KEYS`).
+11. **Files, caches and keys are per tenant. [standard for new code]** Upload paths and cache keys for tenant-owned data begin with the tenant. Per-tenant encryption keys are an aspiration, not a current capability — do not promise them.
+12. **A tenant is a unit. [planned]** One tenant's rows and files must be exportable, importable and deletable without touching another's. This is how a customer moves between the shared pool and a dedicated deployment, and how offboarding is honoured. Prefer UUID primary keys on tenant-owned models so rows can move between databases.
+13. **Dedicated is configuration, not code. [standard]** No `if dedicated:` branches, no per-customer forks, no per-customer settings modules. A dedicated deployment differs from the shared pool only in environment variables, its database, and the single `Organization` row it contains. Row-level security stays on. A fork of a product repository for one customer violates this rule.
+14. **Standalone and demo are tenants too. [standard]** A standalone single-product deployment has exactly one tenant, named by configuration. A demo deployment seeds named demo tenants. Neither is exempt from carrying the tenant key.
+
+### Tenancy checklist
+
+Before any change that adds a model, a query surface or a background job ships, verify:
+- [ ] Each new model is declared tenant-owned, reference, platform or identity, and tenant-owned models carry the tenant key
+- [ ] No new `unique=True` or global `UniqueConstraint` on a tenant-owned model; no new singleton row
+- [ ] Every new read path is scoped by tenant and returns nothing (or refuses) when the tenant is unknown
+- [ ] New feeds, exports, search indexes, notifications and AI prompts cannot include another tenant's rows
+- [ ] New cache keys and upload paths include the tenant
+- [ ] New management commands and background work name a tenant or iterate tenants
+- [ ] No new suite-wide shared secret, and no new code path that behaves differently for a dedicated customer
+- [ ] Data migrations that assign a tenant are idempotent, never guess the tenant, and stop with an error when it is ambiguous (see "Data Patterns")
+- [ ] Once `keel.tenancy` ships: the two-tenant leak test covers the new surface
+
+**Why:** DockLabs was built for one customer, and separation today is an accident of deployment: each database holds one customer's data. The next customer changes that. Isolation by convention fails one unscoped query at a time — a 2026-06 internal audit of one product's record-visibility boundary found it holding in every HTML view and missing on the machine-facing surfaces nobody re-checked. Making the tenant the single boundary, enforced by the database as well as by the application, means a missed filter returns nothing instead of another customer's records. Keeping dedicated deployments on the identical release means a customer who needs physical separation does not create a second product to maintain: every fix, every keel pin bump and every security patch reaches every customer through the same pipeline.
 
 ## Authentication & Identity
 
@@ -104,7 +150,7 @@ Before any feature ships that adds cross-product integration, verify:
 - **Shared login form:** `keel.accounts.forms.LoginForm` provides a styled `AuthenticationForm` with "Username or email" / "Password" fields carrying `class="form-control"`. Every product's login URL wires this into the `authentication_form` kwarg so input fields render with Bootstrap styling. Do not fall back to Django's bare `AuthenticationForm` — the inputs render unstyled.
 - **Shared auth templates:** Keel provides all auth templates in `keel/core/templates/account/` (login, signup, logout, password reset, email confirm, etc.). Products inherit these automatically via `APP_DIRS`. Product branding (icon, name, subtitle, demo mode) is driven entirely by `KEEL_PRODUCT_NAME`, `KEEL_PRODUCT_ICON`, `KEEL_PRODUCT_SUBTITLE` settings — do not create product-specific login pages.
 - **Roles:** Define product-specific roles in `keel.accounts.ProductAccess`, not on the User model. `KeelUser.get_role_display()` humanizes the raw role string (e.g. `system_admin` → `System Admin`) using `ROLE_LABELS` with auto-title-case fallback. In `DEMO_MODE`, it prepends "Demo" (→ "Demo System Admin"). The shared sidebar calls `{{ user.get_role_display }}` — do not use `{{ user.role }}` directly in templates.
-- **Role hierarchy — only `system_admin` bypasses per-record ACL.** `helm_admin`, `agency_admin`, and analogous per-product admin labels are BASELINE `ProductAccess` roles that grant entry to the product but do NOT, on their own, confer cross-project / cross-record visibility. Only `system_admin` (plus Django `is_superuser` / `is_staff`) bypasses per-project / per-record ACLs. Operationally privileged in-product actions (delete others' tasks, remove collaborators, bulk import) require Django staff or `system_admin`, not the per-product admin label. Helm's `tasks` ACL is the reference (see commit `27bbc38`, 2026-05-02 — `fix(tasks): scope helm_admin role to product access, not god mode`); products diverging from this contract should align with Helm. Note that the base `WorkflowEngine._user_has_role` still grants `agency_admin` a per-transition bypass for state machines — that's a separate, broader gate from per-record visibility, and product workflow subclasses should tighten it (as Helm's `ProjectWorkflowEngine` does) when records carry per-instance ACL.
+- **Role hierarchy — only `system_admin` bypasses per-record ACL.** `helm_admin`, `agency_admin`, and analogous per-product admin labels are BASELINE `ProductAccess` roles that grant entry to the product but do NOT, on their own, confer cross-project / cross-record visibility. Only `system_admin` (plus Django `is_superuser` / `is_staff`) bypasses per-project / per-record ACLs. Operationally privileged in-product actions (delete others' tasks, remove collaborators, bulk import) require Django staff or `system_admin`, not the per-product admin label. Helm's `tasks` ACL is the reference (see commit `27bbc38`, 2026-05-02 — `fix(tasks): scope helm_admin role to product access, not god mode`); products diverging from this contract should align with Helm. Note that the base `WorkflowEngine._user_has_role` still grants `agency_admin` a per-transition bypass for state machines — that's a separate, broader gate from per-record visibility, and product workflow subclasses should tighten it (as Helm's `ProjectWorkflowEngine` does) when records carry per-instance ACL. **The `system_admin` bypass is a bypass within the user's tenant, never across tenants** — see "Tenancy", item 7. Existing code grants it deployment-wide, which is equivalent only while a deployment holds one tenant.
 
 **Why:** Split identity prevents cross-product SSO, complicates Helm's executive dashboard, and creates maintenance burden with N copies of auth logic. OIDC also eliminates the cookie-domain fragility that kept invalidating dokadmin sessions on every `SECRET_KEY` rotation.
 
@@ -122,7 +168,7 @@ Before any feature ships that adds cross-product integration, verify:
 
 ### Organizations & per-org product subscriptions (Layer 2, keel ≥ 0.22)
 
-- **`keel_accounts.Organization` is the customer entity that buys DockLabs.** A state agency, vendor, or internal team. Every non-superuser `KeelUser` belongs to exactly one org via `KeelUser.organization` (FK, `on_delete=PROTECT`). Cross-org superusers (`dokadmin`) leave it null; a `CheckConstraint` enforces the invariant.
+- **`keel_accounts.Organization` is the customer entity that buys DockLabs.** A state agency, vendor, or internal team. Every non-superuser `KeelUser` belongs to exactly one org via `KeelUser.organization` (FK, `on_delete=PROTECT`). Cross-org superusers (`dokadmin`) leave it null; a `CheckConstraint` enforces the invariant. **`Organization` is also the suite's tenant** — the data-isolation boundary described under "Tenancy". The bullets below describe what exists today, which is subscription gating only; products do not yet scope their data by organization.
 - **`OrganizationProductSubscription` lists which products an org has bought.** Subscription gating happens at TWO places, NOT at the product boundary: (1) Keel's invitation matrix renders only subscribed products and `send_invitation` server-validates the POSTed list against the org's subs, (2) `KeelOIDCValidator` only emits `product_access` claims for products the org subscribes to. Products themselves remain ignorant of org-level subscriptions and continue to read per-user `ProductAccess` from the JWT or DB.
 - **`Agency` vs `Organization` precedence.** They are orthogonal. `KeelUser.agency` is the user's primary agency affiliation and remains the source of truth for the `agency_abbr` JWT claim. `Organization.agency` is the org's primary agency affiliation. They MAY differ for contractors who work across agencies. Do not collapse them.
 - **`KeelUser.organization` change cascades.** Reassigning a user's org runs `reconcile_user_product_access` (in `keel.accounts.services`): deactivates `ProductAccess` rows for products the new org doesn't subscribe to, AND bumps `KeelUser.last_logout_at` so `SessionFreshnessMiddleware` (suite-wide on keel ≥ 0.20.0) tears down stale per-product sessions on the next request. The save-time hook covers admin-edit; the daily `reconcile_org_product_access` management command (registered with `keel.scheduling`) catches anything that bypasses the hook.
@@ -153,7 +199,7 @@ Before any feature ships that adds cross-product integration, verify:
 
 **Why two services, not one process with a flag?** Isolation. A bad deploy on demo doesn't take prod down. A failed migration on demo doesn't block the prod service. Env-var secrets (Manifest tokens, webhook secrets, API keys) are scoped per service. Demo can be paused or redeployed independently while prod iterates.
 
-**Why two databases, not one with a tenant column?** Seed data. `run_startup()` auto-seeds demo users + domain data when `DEMO_MODE=True` and the DB is empty — if demo shared prod's DB, the seed would either corrupt production data or require complex scoping. Separate DBs let demo be wiped and reseeded freely while prod stays stable.
+**Why does demo keep its own database, when rows carry a tenant?** Seed data and blast radius. `run_startup()` auto-seeds demo users + domain data when `DEMO_MODE=True` and the DB is empty — if demo shared prod's DB, the seed would either corrupt production data or require complex scoping. Separate DBs let demo be wiped and reseeded freely while prod stays stable. This is a statement about *demo versus production*, not about customers: real customers share a production database and are separated by the tenant key (see "Tenancy"). Demo is its own deployment holding demo tenants, in the same way a dedicated customer is its own deployment holding one tenant.
 
 This is what lets a customer with only `harbor` purchased buy only the `harbor` service (no demo service at all) and still get a functional Harbor. Demo is a deployment pattern, not a code branch.
 
@@ -784,6 +830,8 @@ class ContactGroup(AbstractGroup):
         ]
 ```
 
+**Uniqueness is per tenant going forward.** The example above shows Beacon's constraints as they exist today (global on `name` / `slug`). Under the "Tenancy" principle, tags and groups are tenant-owned: new subclasses declare `UniqueConstraint(fields=['tenant', 'slug'])` (or `tenant` plus the product's own axis), and the existing global constraints are scheduled to be replaced — see `docs/TENANCY.md`.
+
 ### Suite contract
 
 - **Both are M2M on the entity** — a record can carry any number of tags AND any number of groups. Neither implies an org/parent affiliation — that is the job of a `Company` / `Organization` FK.
@@ -1076,7 +1124,7 @@ These items were completed during the Phase 2b OIDC rollout session:
 
 ---
 
-*Last updated: 2026-07-14.*
+*Last updated: 2026-12-21.*
 
 ## Design Partner
 
