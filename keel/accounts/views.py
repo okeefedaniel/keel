@@ -91,6 +91,63 @@ def _resolve_inviter_org(request):
         'switcher at the top of the invitations page.'
     )
 
+def _visible_users(user):
+    """KeelUser queryset ``user`` may see and act on in the admin console.
+
+    **Implementation invariant:** every admin-console view that lists
+    users or loads one by id (directly, or through a ``ProductAccess``
+    row) MUST start from this queryset — never from a bare
+    ``KeelUser.objects``. Keel's database holds every customer's users,
+    and the console gate (``_admin_check``) admits customer-side admins.
+
+    - Django superusers (dokadmin) span all organizations.
+    - Everyone else — ``agency_admin``, and ``system_admin`` / ``admin``
+      too; a *role* never confers cross-org reach — sees only users in
+      their own organization.
+    - A non-superuser with no organization sees nothing (fail closed).
+      The model invariant blocks that state, but a scoping helper must
+      not turn a broken invariant into "show everything".
+
+    Views resolve ids with ``get_object_or_404`` against this queryset,
+    so another organization's user is a 404, not a 403 — existence is
+    not disclosed.
+    """
+    if user.is_superuser:
+        return KeelUser.objects.all()
+    if user.organization_id is None:
+        return KeelUser.objects.none()
+    return KeelUser.objects.filter(organization_id=user.organization_id)
+
+
+def _visible_invitations(user):
+    """Invitation queryset ``user`` may see and act on.
+
+    Same contract as ``_visible_users``: superusers see every org's
+    invitations, everyone else only their own organization's, and a
+    non-superuser with no organization sees none.
+    """
+    if user.is_superuser:
+        return Invitation.objects.all()
+    if user.organization_id is None:
+        return Invitation.objects.none()
+    return Invitation.objects.filter(organization_id=user.organization_id)
+
+
+def _grantable_product_codes(user):
+    """Product codes ``user`` may grant via the direct-grant surface.
+
+    Mirrors the invitation matrix: a non-superuser admin can only hand
+    out products their organization actively subscribes to. Returns
+    ``None`` for superusers, meaning "no subscription restriction"
+    (unchanged behaviour for dokadmin).
+    """
+    if user.is_superuser:
+        return None
+    return set(OrganizationProductSubscription.active_product_codes(
+        user.organization
+    ))
+
+
 logger = logging.getLogger(__name__)
 
 # TEMPORARY (pre-real-users): address the "CC me" invitation checkbox copies to.
@@ -135,11 +192,16 @@ def admin_required(view_func):
 # ---------------------------------------------------------------------------
 @admin_required
 def dashboard(request):
-    """Admin console home — overview of users and products."""
+    """Admin console home — overview of users and products.
+
+    Every number and row here is scoped to the users / invitations the
+    admin may see (their own organization, unless superuser).
+    """
+    visible_users = _visible_users(request.user)
     product_choices = get_product_choices()
     product_stats = []
     for value, label in product_choices:
-        count = KeelUser.objects.filter(
+        count = visible_users.filter(
             Q(is_superuser=True) | Q(product_access__product=value, product_access__is_active=True),
             is_active=True,
         ).distinct().count()
@@ -149,10 +211,12 @@ def dashboard(request):
         })
 
     context = {
-        'total_users': KeelUser.objects.filter(is_active=True).count(),
-        'total_invitations': Invitation.objects.filter(status='pending').count(),
+        'total_users': visible_users.filter(is_active=True).count(),
+        'total_invitations': _visible_invitations(request.user).filter(
+            status='pending',
+        ).count(),
         'products': product_stats,
-        'recent_users': KeelUser.objects.order_by('-created_at')[:10],
+        'recent_users': visible_users.order_by('-created_at')[:10],
     }
     return render(request, 'accounts/dashboard.html', context)
 
@@ -162,11 +226,16 @@ def dashboard(request):
 # ---------------------------------------------------------------------------
 @admin_required
 def user_list(request):
-    """List all users with search and product filtering."""
+    """List users with search and product filtering.
+
+    Scoped to the admin's own organization unless they are a superuser.
+    """
     q = request.GET.get('q', '').strip()
     product = request.GET.get('product', '').strip()
 
-    users = KeelUser.objects.filter(is_active=True).select_related('agency')
+    users = _visible_users(request.user).filter(
+        is_active=True,
+    ).select_related('agency')
 
     if q:
         users = users.filter(
@@ -197,15 +266,27 @@ def user_list(request):
 
 @admin_required
 def user_detail(request, user_id):
-    """View and manage a single user's profile and product access."""
-    target_user = get_object_or_404(KeelUser, pk=user_id)
+    """View and manage a single user's profile and product access.
+
+    A user outside the admin's organization is a 404.
+    """
+    target_user = get_object_or_404(_visible_users(request.user), pk=user_id)
     access_list = target_user.product_access.all().order_by('product')
+
+    # Offer only products the admin's org subscribes to in the grant
+    # form (same rule as the invitation matrix); ``grant_access``
+    # enforces it server-side.
+    grantable_products = _grantable_product_codes(request.user)
+    products = [
+        (code, label) for code, label in get_product_choices()
+        if grantable_products is None or code in grantable_products
+    ]
 
     all_roles = get_product_roles()
     context = {
         'target_user': target_user,
         'access_list': access_list,
-        'products': get_product_choices(),
+        'products': products,
         'product_roles': all_roles,
         'product_roles_json': json.dumps(all_roles),
     }
@@ -218,13 +299,27 @@ def user_detail(request, user_id):
 @admin_required
 @require_POST
 def grant_access(request, user_id):
-    """Grant a user access to a product with a specific role."""
-    target_user = get_object_or_404(KeelUser, pk=user_id)
+    """Grant a user access to a product with a specific role.
+
+    A user outside the admin's organization is a 404.
+    """
+    target_user = get_object_or_404(_visible_users(request.user), pk=user_id)
     product = request.POST.get('product', '').strip()
     role = request.POST.get('role', '').strip()
 
     if not product or not role:
         messages.error(request, 'Product and role are required.')
+        return redirect('keel_accounts:user_detail', user_id=user_id)
+
+    # Subscription gate, mirroring ``send_invitation``: a non-superuser
+    # admin can only grant products their organization subscribes to.
+    grantable_products = _grantable_product_codes(request.user)
+    if grantable_products is not None and product not in grantable_products:
+        messages.error(
+            request,
+            f'Your organization is not subscribed to: {product}. Access was '
+            'not granted. Contact DockLabs to add the subscription.',
+        )
         return redirect('keel_accounts:user_detail', user_id=user_id)
 
     # Mirror the invitation matrix gate: agency_admin cannot grant
@@ -296,8 +391,15 @@ def grant_access(request, user_id):
 @admin_required
 @require_POST
 def revoke_access(request, access_id):
-    """Revoke a user's access to a product."""
-    access = get_object_or_404(ProductAccess, pk=access_id)
+    """Revoke a user's access to a product.
+
+    An access row belonging to a user outside the admin's organization
+    is a 404.
+    """
+    access = get_object_or_404(
+        ProductAccess.objects.filter(user__in=_visible_users(request.user)),
+        pk=access_id,
+    )
     user_id = access.user_id
     access.is_active = False
     access.save(update_fields=['is_active'])
@@ -344,14 +446,12 @@ def invitation_list(request):
     )
 
     status = request.GET.get('status', '').strip()
-    invitations = Invitation.objects.select_related(
+    # Non-superusers see only their own org's invitations (none at all
+    # if they have no org). dokadmin sees everything (with org column
+    # rendered in the table).
+    invitations = _visible_invitations(request.user).select_related(
         'invited_by', 'accepted_by', 'organization',
     )
-
-    # Non-superusers see only their own org's invitations. dokadmin
-    # sees everything (with org column rendered in the table).
-    if not request.user.is_superuser and target_org is not None:
-        invitations = invitations.filter(organization=target_org)
 
     if status:
         invitations = invitations.filter(status=status)
@@ -725,8 +825,13 @@ def send_invitation(request):
 @admin_required
 @require_POST
 def revoke_invitation(request, invitation_id):
-    """Revoke a pending invitation."""
-    invitation = get_object_or_404(Invitation, pk=invitation_id)
+    """Revoke a pending invitation.
+
+    An invitation belonging to another organization is a 404.
+    """
+    invitation = get_object_or_404(
+        _visible_invitations(request.user), pk=invitation_id,
+    )
     invitation.revoke()
     messages.success(request, f'Invitation to {invitation.email} revoked.')
     return redirect('keel_accounts:invitation_list')
