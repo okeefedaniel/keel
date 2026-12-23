@@ -139,3 +139,57 @@ def ai_key_status(request):
         user = None
     present = bool(user and user.has_anthropic_key())
     return JsonResponse({'sub': sub, 'ai_key_present': present})
+
+
+def _build_introspect_view():
+    """Construct ``KeelIntrospectTokenView`` lazily (same reason as the
+    validator: ``oauth2_provider`` is only installed on Keel itself)."""
+    import hashlib
+    import json
+
+    from oauth2_provider.models import get_access_token_model
+    from oauth2_provider.views import IntrospectTokenView
+
+    class KeelIntrospectTokenView(IntrospectTokenView):
+        """RFC 7662 introspection that also returns ``sub``.
+
+        The stock view returns ``username`` but not the subject. Resource
+        servers in the suite (Helm's MCP endpoint) resolve the local user
+        with ``SocialAccount(provider='keel', uid=sub)``, and ``sub`` is the
+        KeelUser pk -- the same value the ID token and userinfo carry.
+
+        Auth is unchanged: HTTP Basic with any confidential client's
+        credentials (each product already has them), or a bearer token
+        holding the ``introspection`` scope. ``aud`` is present only for
+        tokens bound to a resource (RFC 8707); a resource server MUST
+        reject a token whose ``aud`` does not name it.
+        """
+
+        @staticmethod
+        def get_token_response(token_value=None):
+            response = IntrospectTokenView.get_token_response(token_value)
+            if response.status_code != 200 or token_value is None:
+                return response
+            data = json.loads(response.content)
+            if not data.get('active'):
+                return response
+            checksum = hashlib.sha256(token_value.encode('utf-8')).hexdigest()
+            user_id = (
+                get_access_token_model().objects
+                .filter(token_checksum=checksum)
+                .values_list('user_id', flat=True)
+                .first()
+            )
+            if user_id is not None:
+                data['sub'] = str(user_id)
+            return JsonResponse(data)
+
+    return KeelIntrospectTokenView
+
+
+def __getattr__(name):
+    if name == 'KeelIntrospectTokenView':
+        cls = _build_introspect_view()
+        globals()['KeelIntrospectTokenView'] = cls
+        return cls
+    raise AttributeError(f"module 'keel.oidc.views' has no attribute {name!r}")

@@ -97,6 +97,16 @@ Before any feature ships that adds cross-product integration, verify:
 - **`SuiteLogoutView`** chains product logout through Keel's `/suite/logout/` endpoint so the IdP session is also cleared. Accepts both GET and POST (Django 5's LogoutView requires POST by default, but users need a way to break out of stale sessions via link click). Demo instances chain through `demo-keel.docklabs.ai` automatically based on the Host header.
 - **Message suppression.** `KeelAccountAdapter.add_message` suppresses "Successfully signed in as X" and "Signed out" toasts suite-wide — SSO users don't need to see these on every product switch. Suppression works by both template path (`SUPPRESSED_MESSAGE_TEMPLATES`) and rendered text substring (`SUPPRESSED_MESSAGE_SUBSTRINGS`). If allauth changes its message path in a future version, the substring filter catches it.
 
+### Keel as an MCP authorization server (keel ≥ the release carrying `register_mcp_client`)
+
+A product may expose a remote MCP server (Helm's `/mcp/` is the first) that an MCP host such as Claude connects to on a user's behalf. The product is the OAuth **resource server**; Keel is the **authorization server**.
+
+- **Discovery is at the origin root.** Keel's issuer has no path, so MCP clients fetch `/.well-known/oauth-authorization-server` (or `/.well-known/openid-configuration`). Both are mounted in `keel_site/urls.py`; do not remove them, and do not change `OIDC_ISS_ENDPOINT` to a path-ful value.
+- **The MCP host is a public client** created with `python manage.py register_mcp_client` (PKCE, no secret, consent screen shown). Never set `skip_authorization=True` on it — that flag is for the suite's own first-party product clients.
+- **Tokens are audience-bound (RFC 8707).** The client sends `resource=<the MCP endpoint URL>`; the toolkit stores it on the grant and token. The resource server validates by calling `POST /oauth/introspect/` with its own OIDC client credentials (HTTP Basic) and MUST require `active`, its own URL in `aud`, and its scope (`helm.tasks`). A suite-product login token has no `aud` and must be rejected.
+- **`sub` in the introspection response is the KeelUser pk** — resolve it with `keel.feed.views.resolve_user_from_sub`.
+- **A new MCP surface needs its own scope** in `OAUTH2_PROVIDER['SCOPES']`; do not reuse `helm.tasks`.
+
 ### Core identity rules (apply in all modes)
 
 - **KeelUser is the canonical user model.** All products use `AUTH_USER_MODEL = 'keel_accounts.KeelUser'` with `keel.accounts.middleware.ProductAccessMiddleware`. All 9 products (including Admiralty) have been migrated.
