@@ -1,2 +1,0 @@
-- **`django-oauth-toolkit` floor raised to `>=3.4.2`** (RFC 8707 resource indicators, RFC 8414 metadata). Production already resolves this version.
-- **The `plain` PKCE method is no longer accepted or advertised** (`COMPLIANT_BCP_RFC9700_PKCE_METHOD`). Every suite product sends S256 through allauth.

@@ -1,4 +1,0 @@
-- **Keel can act as the authorization server for an MCP resource server** (first consumer: Helm's `/mcp/` connector for Claude). Authorization-server metadata is now also served at the origin root (`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`), matching the path-less issuer; the `/oauth/.well-known/…` copies are unchanged. Discovery advertises the `none` token-endpoint auth method for public PKCE clients.
-- **`helm.tasks` scope**, granted through a consent screen (`oauth2_provider/authorize.html`, styled with the auth layout).
-- **`/oauth/introspect/` returns `sub`** (`KeelIntrospectTokenView`) alongside the RFC 8707 `aud`, so a resource server can resolve the local user the same way the helm-feed inbox does.
-- **`manage.py register_mcp_client`** creates (idempotently) the public, consent-showing OAuth client for an MCP host; defaults to Claude's callback URLs.

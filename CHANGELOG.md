@@ -5,6 +5,20 @@ as fragments under `changes.d/`; `scripts/release.py cut` collates them into a
 new section here and bumps + tags the version. See `changes.d/README.md` and the
 "Keel releases" section in `CLAUDE.md`.
 
+## 0.59.0 — 2026-12-22
+
+**Keel as MCP authorization server.**
+
+### Added
+- **Keel can act as the authorization server for an MCP resource server** (first consumer: Helm's `/mcp/` connector for Claude). Authorization-server metadata is now also served at the origin root (`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`), matching the path-less issuer; the `/oauth/.well-known/…` copies are unchanged. Discovery advertises the `none` token-endpoint auth method for public PKCE clients.
+- **`helm.tasks` scope**, granted through a consent screen (`oauth2_provider/authorize.html`, styled with the auth layout).
+- **`/oauth/introspect/` returns `sub`** (`KeelIntrospectTokenView`) alongside the RFC 8707 `aud`, so a resource server can resolve the local user the same way the helm-feed inbox does.
+- **`manage.py register_mcp_client`** creates (idempotently) the public, consent-showing OAuth client for an MCP host; defaults to Claude's callback URLs.
+
+### Changed
+- **`django-oauth-toolkit` floor raised to `>=3.4.2`** (RFC 8707 resource indicators, RFC 8414 metadata). Production already resolves this version.
+- **The `plain` PKCE method is no longer accepted or advertised** (`COMPLIANT_BCP_RFC9700_PKCE_METHOD`). Every suite product sends S256 through allauth.
+
 ## 0.58.3 — 2026-12-06
 
 **Library-shipped scheduled jobs are only expected on deployments where they have work to do.**
