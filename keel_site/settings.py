@@ -242,6 +242,11 @@ OAUTH2_PROVIDER = {
         # claims are silently scrubbed by oidc_claim_scope filtering
         # (same trap as ``product_access`` and ``organization``).
         'ai': 'DockLabs AI feature gating',
+        # Helm's MCP connector (a remote MCP server Claude connects to).
+        # Granted only through an interactive consent screen to the
+        # public client created by ``register_mcp_client``. Helm requires
+        # this scope AND an RFC 8707 audience of its /mcp endpoint.
+        'helm.tasks': 'Read and complete your Helm tasks',
     },
     # DEFAULT_SCOPES intentionally does NOT include 'organization' —
     # only products that have explicitly added it to their
@@ -253,6 +258,18 @@ OAUTH2_PROVIDER = {
     'ACCESS_TOKEN_EXPIRE_SECONDS': 3600,
     'REFRESH_TOKEN_EXPIRE_SECONDS': 14 * 24 * 3600,
     'ROTATE_REFRESH_TOKEN': True,
+    # MCP authorization (RFC 8414 metadata at the origin root, see
+    # keel_site/urls.py). MCP clients such as Claude are PUBLIC clients:
+    # PKCE, no client secret. Advertise ``none`` so they can tell, and
+    # stop accepting/advertising the ``plain`` PKCE method (RFC 9700
+    # 2.1.1) -- every suite product already sends S256 via allauth.
+    'OAUTH2_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED': [
+        'client_secret_post', 'client_secret_basic', 'none',
+    ],
+    'OIDC_TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED': [
+        'client_secret_post', 'client_secret_basic', 'none',
+    ],
+    'COMPLIANT_BCP_RFC9700_PKCE_METHOD': True,
     # RP-initiated logout (OIDC end_session_endpoint) so that clicking
     # "log out" on any product also kills the Keel IdP session. Without
     # this, a user who logs out of harbor and then clicks "Sign in with

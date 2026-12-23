@@ -14,6 +14,8 @@ from keel.core.demo import demo_login_view
 from keel.core.views import favicon_view, robots_txt, suite_logout_endpoint
 from keel.oidc.views import ai_key_status as oidc_ai_key_status
 from keel.oidc.views import session_status as oidc_session_status
+from keel.oidc.views import KeelIntrospectTokenView
+from oauth2_provider.views import ConnectDiscoveryInfoView, OAuthServerMetadataView
 from keel.requests.views import api_ingest, api_ingest_batch
 from . import dashboard, notifications_admin, tools
 from .audit.views import AuditLogListView
@@ -96,7 +98,19 @@ urlpatterns = [
     #   /oauth/userinfo/                             OIDC userinfo endpoint
     #   /oauth/.well-known/openid-configuration      OIDC discovery
     #   /oauth/.well-known/jwks.json                 public signing keys
+    #   /oauth/introspect/                           RFC 7662 (+ ``sub``)
+    # The introspect override MUST come before the include so it wins.
+    path('oauth/introspect/', KeelIntrospectTokenView.as_view(), name='keel_introspect'),
     path('oauth/', include('oauth2_provider.urls', namespace='oauth2_provider')),
+
+    # Authorization-server metadata at the ORIGIN ROOT. Keel's issuer is
+    # ``https://keel.docklabs.ai`` (no path), so RFC 8414 / OIDC Discovery
+    # clients -- MCP clients in particular -- look here, not under /oauth/.
+    # The /oauth/.well-known/... copies stay for the suite's allauth clients.
+    path('.well-known/oauth-authorization-server', OAuthServerMetadataView.as_view(),
+         name='root_oauth_server_metadata'),
+    path('.well-known/openid-configuration', ConnectDiscoveryInfoView.as_view(),
+         name='root_openid_configuration'),
 
     # Suite-wide session-status lookup. Peer products poll this from
     # SessionFreshnessMiddleware to detect that a user logged out at

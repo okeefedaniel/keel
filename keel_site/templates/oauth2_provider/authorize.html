@@ -1,0 +1,32 @@
+{% extends "keel/layouts/auth.html" %}
+
+{% block title %}Authorize {{ application.name }}{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-7 col-lg-6 col-xl-5">
+    <div class="card border-0 shadow-sm">
+      <div class="card-body p-4 p-md-5">
+        {% if not error %}
+        <form id="authorizationForm" method="post">
+          {% csrf_token %}
+          {% for field in form %}{% if field.is_hidden %}{{ field }}{% endif %}{% endfor %}
+          <h2 class="fw-bold mb-2">Authorize {{ application.name }}?</h2>
+          <p class="text-muted">Signed in as <strong>{{ request.user.get_username }}</strong>. This application is asking to:</p>
+          <ul class="mb-4">
+            {% for scope in scopes_descriptions %}<li>{{ scope }}</li>{% endfor %}
+          </ul>
+          {{ form.errors }}
+          {{ form.non_field_errors }}
+          <button type="submit" class="btn btn-primary btn-lg px-4" name="allow" value="Authorize">Authorize</button>
+          <button type="submit" class="btn btn-outline-secondary btn-lg ms-2">Cancel</button>
+        </form>
+        {% else %}
+        <h2 class="fw-bold">Error: {{ error.error }}</h2>
+        <p class="text-muted mb-0">{{ error.description }}</p>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
